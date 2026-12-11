@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# 本地日志与打包输出（安装包走 GitHub Releases）
+*.log
+dist-windows/
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
