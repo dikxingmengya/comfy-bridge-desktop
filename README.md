@@ -2,7 +2,7 @@
 
 Windows 桌面工作器，配合 AstrBot 插件 [astrbot_plugin_comfy_bridge](https://github.com/dikxingmengya/astrbot_plugin_comfy_bridge) 使用：插件在 AstrBot 进程里跑任务队列与 TLS 服务，本程序在**你自己的 Windows 电脑**上复用（或启动）本机 ComfyUI，领取任务、执行工作流，并把 PNG/JPEG 结果回传给插件。
 
-当前版本：`0.2.2`。界面为中文，浅色/深色双主题，关窗后留在系统托盘继续工作。
+当前版本：`0.2.4`。界面为中文，浅色/深色双主题，关窗后留在系统托盘继续工作。
 
 ![审核页（浅色）](docs/review-ui/review-0.2.2-light.png)
 
@@ -54,7 +54,8 @@ powershell -File scripts/verify-windows-exe.ps1 -ExePath <exe> -RequireWebView2L
 
 - 审核接口的密钥与工作器 Token 完全分开，不能互相冒用；留空则不启用桌面审核。
 - 待审列表只返回任务 ID、等待时长、图片是否可用，以及展示用的 `platform`、`requester_id`、`requester_name`、`chat_type`、`group_id`、`group_name`；不含提示词、原始消息、凭证或磁盘路径。字段缺失时旧版本插件也能工作（前端按空值降级）。
-- 领取任务的 `capabilities` 会声明 `anime_presets_v1` / `asset_history_v1` 等能力，插件据此决定是否下发结构化生成参数与生成人信息。
+- 领取任务的 `capabilities` 会声明 `anime_presets_v1` / `asset_history_v1` / `sizes_v1` / `prompt_options_v1` 等能力，插件据此决定是否下发结构化生成参数、生成人信息与出图尺寸。
+- `generation.width` / `height`（`sizes_v1`，0.2.4 起支持）：插件在 `/文生图 --size` 或 AI 工具指定尺寸时下发，本程序把它当作**基础出图尺寸**（EmptyLatentImage），`hd-hands` 档在此基础上按约 1.5 倍做高清二采；宽高必须成对、64 的倍数、在 `128..4096` 内，否则任务直接失败并回传原因，不会静默换成别的尺寸。未指定时沿用本机「配置」页里的尺寸（自定义工作流）或 1024×1024（动漫预设）。
 
 ## 配置示例
 

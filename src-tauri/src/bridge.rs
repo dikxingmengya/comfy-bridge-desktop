@@ -16,6 +16,8 @@ use crate::security::{
 pub const CAPABILITY_ANIME_PRESETS_V1: &str = "anime_presets_v1";
 /// 声明本机拥有按 task 保存历史资产的能力；旧服务端会忽略未知能力。
 pub const CAPABILITY_ASSET_HISTORY_V1: &str = "asset_history_v1";
+/// 声明本机接受 `generation.width/height`；未声明的旧版本不会收到带尺寸的任务。
+pub const CAPABILITY_SIZES_V1: &str = "sizes_v1";
 
 /// 单个提示词字段（正向或负面）与结构化任务总文本的字节上限，和旧协议一致。
 const MAX_CLAIM_TEXT_BYTES: usize = 8000;
@@ -191,6 +193,11 @@ fn validate_claim(mut claim: Claim, secret: &str) -> Result<Claim, BridgeError> 
                 "claim 返回的结构化任务正负提示词合计超过 {MAX_CLAIM_TEXT_BYTES} 字节"
             )));
         }
+        // 尺寸也在这里先挡住明显非法的值；具体的建图校验在 anime_workflow 里，
+        // 那里会给出「哪条边不合法」的明确原因。
+        if let Err(reason) = generation.base_size() {
+            return Err(BridgeError::Protocol(format!("claim 返回的尺寸不合法：{reason}")));
+        }
     } else {
         validate_text_field("提示词", &claim.prompt, false)?;
     }
@@ -216,7 +223,12 @@ fn claim_body(worker_id: &str, wait_seconds: u64) -> Value {
     json!({
         "worker_id": worker_id,
         "wait_seconds": wait_seconds,
-        "capabilities": [CAPABILITY_ANIME_PRESETS_V1, CAPABILITY_ASSET_HISTORY_V1, "prompt_options_v1"],
+        "capabilities": [
+            CAPABILITY_ANIME_PRESETS_V1,
+            CAPABILITY_ASSET_HISTORY_V1,
+            CAPABILITY_SIZES_V1,
+            "prompt_options_v1",
+        ],
     })
 }
 
@@ -893,8 +905,58 @@ mod tests {
         assert_eq!(body["wait_seconds"], 20);
         assert_eq!(
             body["capabilities"],
-            serde_json::json!(["anime_presets_v1", "asset_history_v1", "prompt_options_v1"])
+            serde_json::json!([
+                "anime_presets_v1",
+                "asset_history_v1",
+                "sizes_v1",
+                "prompt_options_v1"
+            ])
         );
+    }
+
+    #[test]
+    fn structured_claim_parses_and_validates_size() {
+        let raw = serde_json::json!({
+            "task_id": "a".repeat(32),
+            "lease_id": "lease-value",
+            "prompt": "1girl",
+            "task_expires_in": 300.0,
+            "lease_expires_in": 90.0,
+            "generation": {"model": "animagine_v4", "width": 832, "height": 1216}
+        });
+        let claim: Claim = serde_json::from_value(raw).expect("claim");
+        let generation = claim.generation.as_ref().expect("generation");
+        assert_eq!(generation.base_size().expect("size"), (832, 1216));
+        assert!(validate_claim(claim, "secret").is_ok());
+
+        // 只给一边、非 64 倍数、越界都在 claim 层被挡住。
+        for (bad, reason) in [
+            (serde_json::json!({"width": 832}), "尺寸不合法"),
+            (serde_json::json!({"width": 1000, "height": 1000}), "64 的倍数"),
+            (serde_json::json!({"width": 64, "height": 1024}), "128..4096"),
+            (serde_json::json!({"width": 8192, "height": 1024}), "128..4096"),
+        ] {
+            let mut generation = serde_json::json!({"model": "animagine_v4"});
+            if let Some(object) = bad.as_object() {
+                for (key, value) in object {
+                    generation[key] = value.clone();
+                }
+            }
+            let claim: Claim = serde_json::from_value(serde_json::json!({
+                "task_id": "a".repeat(32),
+                "lease_id": "lease-value",
+                "prompt": "1girl",
+                "task_expires_in": 300.0,
+                "lease_expires_in": 90.0,
+                "generation": generation
+            }))
+            .expect("claim");
+            let error = validate_claim(claim, "secret").expect_err("should reject");
+            assert!(
+                format!("{error:?}").contains(reason),
+                "expected {reason} in {error:?}"
+            );
+        }
     }
 
     #[test]

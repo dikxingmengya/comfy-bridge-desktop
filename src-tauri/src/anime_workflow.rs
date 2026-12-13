@@ -14,7 +14,13 @@ pub const CHECKPOINT_REALVISXL: &str = "RealVisXL_V4.0.safetensors";
 const HAND_DETECTOR_MODEL: &str = "bbox/hand_yolov8s.pt";
 
 const BASE_SIZE: u32 = 1024;
-const HIRES_SIZE: u32 = 1536;
+/// 服务端可以指定的尺寸硬边界；超过就拒绝任务，而不是悄悄改小。
+pub const MIN_SIZE: u32 = 128;
+pub const MAX_SIZE: u32 = 4096;
+/// 单边 64 对齐：SDXL 在 64 的倍数上最稳，也和插件侧的预设/上限规则一致。
+pub const SIZE_STEP: u32 = 64;
+/// 高清二采的单边上限：736×1856 已经接近 12G 显存上限，再大容易 OOM。
+pub const HIRES_MAX_SIZE: u32 = 3072;
 const HIRES_STEPS: u32 = 16;
 /// 第二段高清重绘的降噪：保留 1024 基图构图，只补细节。
 const HIRES_DENOISE: f64 = 0.42;
@@ -196,6 +202,11 @@ pub struct PresetRequest {
     pub visible_text: bool,
     #[serde(default)]
     pub seed: Option<u32>,
+    /// 基础出图宽高（服务端 sizes_v1）。成对出现；缺省时用工作器默认 1024²。
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
 }
 
 impl Default for PresetRequest {
@@ -207,8 +218,55 @@ impl Default for PresetRequest {
             system_prompt: true,
             visible_text: false,
             seed: None,
+            width: None,
+            height: None,
         }
     }
+}
+
+impl PresetRequest {
+    /// 解析基础出图尺寸；成对、64 对齐、在 [MIN_SIZE, MAX_SIZE] 内才算合法。
+    ///
+    /// 只给一半、不是 64 的倍数或越界时返回错误，让任务失败并回传明确原因，
+    /// 而不是静默换成别的尺寸画出一张“看起来没问题但尺寸不对”的图。
+    pub fn base_size(&self) -> Result<(u32, u32), String> {
+        match (self.width, self.height) {
+            (None, None) => Ok((BASE_SIZE, BASE_SIZE)),
+            (Some(width), Some(height)) => {
+                for (label, value) in [("宽", width), ("高", height)] {
+                    if !(MIN_SIZE..=MAX_SIZE).contains(&value) {
+                        return Err(format!(
+                            "请求的{label}度 {value} 超出工作器支持的 {MIN_SIZE}..{MAX_SIZE}"
+                        ));
+                    }
+                    if value % SIZE_STEP != 0 {
+                        return Err(format!(
+                            "请求的{label}度 {value} 不是 {SIZE_STEP} 的倍数"
+                        ));
+                    }
+                }
+                Ok((width, height))
+            }
+            _ => Err("请求的尺寸缺少宽或高；宽高必须成对出现".to_string()),
+        }
+    }
+
+    /// hd-hands 的高清二采目标：保持长宽比约 1.5×，按 64 就近取整并封顶。
+    pub fn hires_size(&self) -> Result<(u32, u32), String> {
+        let (width, height) = self.base_size()?;
+        Ok((hires_side(width), hires_side(height)))
+    }
+}
+
+/// 1.5 倍后按 64 就近（.5 向上）取整，并夹在 [SIZE_STEP, HIRES_MAX_SIZE] 内。
+fn hires_side(base: u32) -> u32 {
+    let scaled = (u64::from(base) * 3 + 1) / 2;
+    let rounded = (scaled + u64::from(SIZE_STEP) / 2) / u64::from(SIZE_STEP)
+        * u64::from(SIZE_STEP);
+    rounded.clamp(
+        u64::from(SIZE_STEP),
+        u64::from(HIRES_MAX_SIZE),
+    ) as u32
 }
 
 impl PresetRequest {
@@ -285,6 +343,8 @@ fn insert_base_nodes(
     positive: &str,
     negative: &str,
     seed: u64,
+    width: u32,
+    height: u32,
 ) -> Result<(), String> {
     insert_node(
         graph,
@@ -308,7 +368,7 @@ fn insert_base_nodes(
         graph,
         "4",
         "EmptyLatentImage",
-        json!({ "width": BASE_SIZE, "height": BASE_SIZE, "batch_size": 1 }),
+        json!({ "width": width, "height": height, "batch_size": 1 }),
     )?;
     insert_node(
         graph,
@@ -421,8 +481,17 @@ pub fn build_preset(
 
     let hands_seed = segment_seed(seed, SEED_HANDS_SEGMENT);
     let prefix = save_prefix(request.model, request.profile);
+    let (width, height) = request.base_size()?;
     let mut graph = Map::new();
-    insert_base_nodes(&mut graph, &style, &positive_text, &negative_text, seed)?;
+    insert_base_nodes(
+        &mut graph,
+        &style,
+        &positive_text,
+        &negative_text,
+        seed,
+        width,
+        height,
+    )?;
 
     match request.profile {
         Profile::Fast => {
@@ -455,6 +524,7 @@ pub fn build_preset(
             )?;
         }
         Profile::HdHands => {
+            let (hires_width, hires_height) = request.hires_size()?;
             insert_node(
                 &mut graph,
                 "6",
@@ -462,8 +532,8 @@ pub fn build_preset(
                 json!({
                     "samples": ["5", 0],
                     "upscale_method": "nearest-exact",
-                    "width": HIRES_SIZE,
-                    "height": HIRES_SIZE,
+                    "width": hires_width,
+                    "height": hires_height,
                     "crop": "disabled",
                 }),
             )?;
@@ -779,6 +849,8 @@ mod tests {
             system_prompt: true,
             visible_text: false,
             seed: None,
+            width: None,
+            height: None,
         }
     }
 
@@ -883,6 +955,84 @@ mod tests {
         assert_eq!(class_count(&workflow, "FaceDetailer"), 1);
         assert_eq!(class_count(&workflow, "UltralyticsDetectorProvider"), 1);
         validate_graph(&workflow).unwrap();
+    }
+
+    fn sized_request(model: Model, profile: Profile, width: u32, height: u32) -> PresetRequest {
+        PresetRequest {
+            model,
+            profile,
+            negative: String::new(),
+            system_prompt: true,
+            visible_text: false,
+            seed: None,
+            width: Some(width),
+            height: Some(height),
+        }
+    }
+
+    #[test]
+    fn request_size_defaults_to_1024_and_rejects_bad_pairs() {
+        let default = PresetRequest::default();
+        assert_eq!(default.base_size().unwrap(), (1024, 1024));
+        assert_eq!(default.hires_size().unwrap(), (1536, 1536));
+
+        let mut half = PresetRequest::default();
+        half.width = Some(832);
+        assert!(half.base_size().is_err());
+        assert!(half.hires_size().is_err());
+
+        let mut odd = PresetRequest::default();
+        odd.width = Some(1000);
+        odd.height = Some(1000);
+        assert!(odd.base_size().unwrap_err().contains("64 的倍数"));
+
+        for (width, height) in [(64, 1024), (1024, 64), (8192, 1024), (1024, 8192)] {
+            let mut request = PresetRequest::default();
+            request.width = Some(width);
+            request.height = Some(height);
+            assert!(
+                request.base_size().unwrap_err().contains("128..4096"),
+                "{width}x{height} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn portrait_size_drives_latent_and_proportional_hires() {
+        let fast = build_preset(
+            &sized_request(Model::AnimagineV4, Profile::Fast, 832, 1216),
+            "1girl, solo",
+            7,
+        )
+        .unwrap();
+        let latent = one_of(&fast, "EmptyLatentImage");
+        assert_eq!(latent["inputs"]["width"], 832);
+        assert_eq!(latent["inputs"]["height"], 1216);
+        assert_eq!(class_count(&fast, "LatentUpscale"), 0);
+        validate_graph(&fast).unwrap();
+
+        let hd = build_preset(
+            &sized_request(Model::AnimagineV4, Profile::HdHands, 832, 1216),
+            "1girl, solo",
+            7,
+        )
+        .unwrap();
+        let upscale = one_of(&hd, "LatentUpscale");
+        // 1.5×后按 64 就近：832→1280、1216→1856，长宽比基本保持。
+        assert_eq!(upscale["inputs"]["width"], 1280);
+        assert_eq!(upscale["inputs"]["height"], 1856);
+        assert_eq!(class_count(&hd, "FaceDetailer"), 1);
+        validate_graph(&hd).unwrap();
+    }
+
+    #[test]
+    fn hires_side_rounds_to_64_and_caps_at_3072() {
+        assert_eq!(hires_side(1024), 1536);
+        assert_eq!(hires_side(512), 768);
+        assert_eq!(hires_side(1344), 2048);
+        assert_eq!(hires_side(2048), 3072);
+        // 4096 基层虽然会被 hd 放大到 6144，但这里必须被硬上限夹住。
+        assert_eq!(hires_side(4096), HIRES_MAX_SIZE);
     }
 
     #[test]

@@ -345,7 +345,7 @@ export default function App() {
 
         <footer className="app-footer">
           <span>
-            Comfy Bridge Desktop v0.2.3 · 单实例 · 单任务并发 · 结果仅 PNG/JPEG
+            Comfy Bridge Desktop v0.2.4 · 单实例 · 单任务并发 · 结果仅 PNG/JPEG
           </span>
           <span className="mono">
             {status.configPath || "配置路径加载后显示"}
