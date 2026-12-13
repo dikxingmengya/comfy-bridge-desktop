@@ -216,7 +216,7 @@ fn claim_body(worker_id: &str, wait_seconds: u64) -> Value {
     json!({
         "worker_id": worker_id,
         "wait_seconds": wait_seconds,
-        "capabilities": [CAPABILITY_ANIME_PRESETS_V1, CAPABILITY_ASSET_HISTORY_V1],
+        "capabilities": [CAPABILITY_ANIME_PRESETS_V1, CAPABILITY_ASSET_HISTORY_V1, "prompt_options_v1"],
     })
 }
 
@@ -445,6 +445,8 @@ impl BridgeClient {
         task_id: &str,
         lease_id: &str,
         mime: &str,
+        seed: u32,
+        preset: Option<&PresetRequest>,
         bytes: Vec<u8>,
     ) -> Result<UploadOutcome, BridgeError> {
         if !is_task_id(task_id) {
@@ -454,13 +456,20 @@ impl BridgeClient {
             return Err(BridgeError::Protocol("只允许上传 PNG/JPEG".to_string()));
         }
         let url = self.url(&format!("v1/tasks/{task_id}/result"))?;
-        let response = self
+        let mut request = self
             .http
             .post(url)
             .bearer_auth(&self.token)
             .header("X-Lease-Id", lease_id)
+            .header("X-Generation-Seed", seed.to_string())
             .header("X-Worker-Id", &self.worker_id)
-            .header(reqwest::header::CONTENT_TYPE, mime)
+            .header(reqwest::header::CONTENT_TYPE, mime);
+        if let Some(g) = preset {
+            let (positive, negative) = g.system_tags();
+            request = request.header("X-Preset-Positive", positive)
+                .header("X-Preset-Negative", negative);
+        }
+        let response = request
             .body(bytes)
             .send()
             .await
@@ -884,7 +893,7 @@ mod tests {
         assert_eq!(body["wait_seconds"], 20);
         assert_eq!(
             body["capabilities"],
-            serde_json::json!(["anime_presets_v1", "asset_history_v1"])
+            serde_json::json!(["anime_presets_v1", "asset_history_v1", "prompt_options_v1"])
         );
     }
 

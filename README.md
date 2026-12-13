@@ -107,3 +107,15 @@ Tauri 2 + React 19 + TypeScript + Vite；Rust 侧负责托盘、单实例、Comf
 ## 相关仓库
 
 - AstrBot 插件：[astrbot_plugin_comfy_bridge](https://github.com/dikxingmengya/astrbot_plugin_comfy_bridge)
+
+## 提示词对照与续画（0.2.3）
+
+配套插件 0.4.15 支持本人私聊查看实际提示词和种子、保留招牌文字，以及沿用上一张图的参数重绘。普通新任务继续使用桌面端配置的随机或固定种子。
+
+真实出图对照使用标准库 Python 3。启动本机 ComfyUI，默认对照使用附带的 Animagine v4 fast 工作流，种子固定为 184207，已为招牌用例移除内置 text 负面词。运行：
+
+```powershell
+python scripts/compare-prompts.py prompt-comparison
+```
+
+默认在本机 8188 端口生成 10 对图片。每对只替换节点 2 的正面文本，保留工作流的负面词、采样器和所有种子。可用 `--workflow` 指定自己的 API 工作流，`--prefix` 为两组指定相同质量词。默认英文由人工撰写；要测当前聊天模型，请传 `--cases cases.json`，每行用数组记录原文、私聊详情中的整理结果及核对项，例如 `[["红杯在蓝书左边","a red cup left of a blue book","颜色对应；杯在左边"]]`。逐项检查两张图，在输出目录的 scores.csv 记录结果。

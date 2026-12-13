@@ -192,6 +192,10 @@ pub struct PresetRequest {
     pub negative: String,
     #[serde(default = "default_system_prompt")]
     pub system_prompt: bool,
+    #[serde(default)]
+    pub visible_text: bool,
+    #[serde(default)]
+    pub seed: Option<u32>,
 }
 
 impl Default for PresetRequest {
@@ -201,7 +205,25 @@ impl Default for PresetRequest {
             profile: Profile::default(),
             negative: String::new(),
             system_prompt: true,
+            visible_text: false,
+            seed: None,
         }
+    }
+}
+
+impl PresetRequest {
+    /// Actual built-in CLIP prefixes, also reported to the prompt owner.
+    pub fn system_tags(&self) -> (&'static str, String) {
+        if !self.system_prompt {
+            return ("", String::new());
+        }
+        let style = self.model.style();
+        let negative = if self.visible_text {
+            style.negative.split(", ").filter(|tag| *tag != "text").collect::<Vec<_>>().join(", ")
+        } else {
+            style.negative.to_owned()
+        };
+        (style.positive, negative)
     }
 }
 
@@ -388,9 +410,10 @@ pub fn build_preset(
     // 与用户负面词叠加。关闭系统词：正向/负向都只使用请求里的原文，不做
     // 去逗号等改写，避免改变用户自己的提示词。
     let (positive_text, negative_text) = if request.system_prompt {
+        let (prefix, negative) = request.system_tags();
         (
-            compose_prompt(style.positive, positive),
-            compose_prompt(style.negative, &request.negative),
+            compose_prompt(prefix, positive),
+            compose_prompt(&negative, &request.negative),
         )
     } else {
         (positive.to_string(), request.negative.clone())
@@ -754,6 +777,8 @@ mod tests {
             profile,
             negative: String::new(),
             system_prompt: true,
+            visible_text: false,
+            seed: None,
         }
     }
 
@@ -982,6 +1007,18 @@ mod tests {
         let v31_positive = v31["2"]["inputs"]["text"].as_str().unwrap();
         assert!(v31_positive.starts_with(SYSTEM_ANIMAGINE_V31_POSITIVE));
         assert_ne!(SYSTEM_ANIMAGINE_V4_POSITIVE, SYSTEM_ANIMAGINE_V31_POSITIVE);
+    }
+
+    #[test]
+    fn lettering_omits_only_builtin_text_and_retains_user_exclusions() {
+        let mut req = request(Model::AnimagineV4, Profile::Fast);
+        req.visible_text = true;
+        req.negative = "illegible text".into();
+        let graph = build_preset(&req, "a sign reading MOON", 0).unwrap();
+        let tags: Vec<_> = graph["3"]["inputs"]["text"].as_str().unwrap().split(", ").collect();
+        assert!(!tags.contains(&"text"));
+        assert!(tags.contains(&"watermark"));
+        assert!(tags.contains(&"illegible text"));
     }
 
     #[test]

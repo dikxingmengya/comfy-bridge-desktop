@@ -445,7 +445,9 @@ async fn process_claim(
         return TaskOutcome { comfy_lost: false };
     }
 
-    let seed = if config.generation.random_seed {
+    let seed = if let Some(seed) = claim.generation.as_ref().and_then(|g| g.seed) {
+        seed
+    } else if config.generation.random_seed {
         rand::random::<u32>()
     } else {
         config.generation.seed
@@ -559,7 +561,7 @@ async fn process_claim(
         status.bridge_connected = true;
     });
 
-    let upload = upload_with_retry(bridge, &claim, &image, cancel).await;
+    let upload = upload_with_retry(bridge, &claim, &image, seed, cancel).await;
     heartbeat_stop.cancel();
     let _ = heartbeat.await;
 
@@ -629,6 +631,7 @@ async fn upload_with_retry(
     bridge: &BridgeClient,
     claim: &Claim,
     image: &DecodedImage,
+    seed: u32,
     cancel: &CancellationToken,
 ) -> Result<(), BridgeError> {
     let mut last_error = None;
@@ -641,6 +644,8 @@ async fn upload_with_retry(
                 &claim.task_id,
                 &claim.lease_id,
                 image.mime,
+                seed,
+                claim.generation.as_ref(),
                 image.bytes.clone(),
             )
             .await

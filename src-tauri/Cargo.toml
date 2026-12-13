@@ -1,6 +1,6 @@
 [package]
 name = "comfy-bridge-desktop"
-version = "0.2.2"
+version = "0.2.3"
 description = "AstrBot Comfy Bridge 本机 Windows 工作器"
 authors = ["Comfy Bridge Desktop"]
 edition = "2021"
